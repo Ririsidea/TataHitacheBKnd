@@ -9,7 +9,7 @@
 // read - only webhook.controller.ts, from req.shopifyPayload, may call it. services/orderSync.ts
 // carries every field that IS safe from either source; keeping the two apart structurally (not
 // just by convention) is what guarantees a live-read mirror (the fulfillment webhooks' REST
-// remirror, admin mark-paid/fulfilled, the reconciler) can never blank out a real address with a
+// remirror and admin mark-paid/fulfilled actions) can never blank out a real address with a
 // redacted one.
 import type { ShopifyAddress, ShopifyOrder } from '../types/shopify';
 

@@ -13,8 +13,7 @@ router.get('/product/:key', requireApiKey, controller.getProductDetail);
 router.get('/pincode/:pin', requireApiKey, controller.getPincode);
 router.post('/validate-address', requireApiKey, controller.validateAddress);
 router.post('/create-order', requireApiKey, controller.createOrder);
-// Both take the Shopify order id (data.shopifyOrderId), never the internal orders.id.
+// Takes the Shopify order id (data.shopifyOrderId), never the internal orders.id.
 router.get('/order-status/:shopifyOrderId', requireApiKey, controller.getOrderStatus);
-router.post('/orders/:shopifyOrderId/cancel', requireApiKey, controller.cancelOrder);
 
 export default router;

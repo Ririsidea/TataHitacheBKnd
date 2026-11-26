@@ -20,8 +20,7 @@ called with a value from a live Shopify API read. Everything else (totals, tax, 
 method, note, tags, cancel reason, ship/deliver dates, line-item variant/discount/tax) is **not**
 PII-gated - confirmed present on a live read too - so it lives in the shared, source-agnostic
 `orderFieldsFromShopify` / `lineItemsFromShopify` in `services/orderSync.service.ts`, used by the
-webhooks, the fulfillment-webhook REST remirror, the admin mark-paid/fulfilled actions, and the
-(currently disabled) reconciler alike.
+webhooks, the fulfillment-webhook REST remirror, and the admin mark-paid/fulfilled actions.
 
 If Protected Customer Data access is granted later, nothing here needs to change - the webhook
 payload will simply stop being redacted and the same code will start filling the address/customer
@@ -166,21 +165,8 @@ Employee ID: 12345
 
 The catalog and inventory endpoint (`GET /api/map/stock`) includes only products carrying the
 exact Shopify tag `Map_products` (tag matching is case-sensitive and whitespace-trimmed).
-`GET /api/map/product/:key` applies the same rule. The create-order SKU lookup and the
-cancel/return path also enforce it server-side, so a product without that tag cannot become
-orderable or returnable through a direct API request.
-
-### Trending products
-
-`POST /api/trending-products` is available with the existing `x-api-key` authentication. It
-queries Shopify Admin GraphQL orders (without using the database) and returns products ranked by
-net items sold. The JSON body is optional: `{ "days": 30, "limit": 10 }`, with `days` from 1 to 60
-and `limit` from 1 to 50. For calendar analytics send `period` as `today`, `yesterday`,
-`this_week`, `previous_week`, `this_month`, `previous_month`, `this_year`, `previous_year`, or
-`custom`; `custom` also requires `startDate` and `endDate` in `YYYY-MM-DD` format. The older
-`dateFilter` field remains accepted for compatibility. Responses include `period`, `startDate`,
-`endDate`, `partial`, and `data`; ranges older than Shopify's available 60 days are marked
-`partial: true` with a note. No data is saved.
+`GET /api/map/product/:key` applies the same rule. The create-order SKU lookup also enforces it
+server-side, so a product without that tag cannot become orderable through a direct API request.
 
 New, under `/api/admin` (so `authenticate` + `requireAdmin` already ran - see `app.ts`):
 

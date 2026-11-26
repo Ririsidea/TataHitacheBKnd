@@ -30,6 +30,8 @@ export const shopify: {
   apiSecret: string | undefined;
   accessToken: string | undefined;
   webhookSecret: string | undefined;
+  mapChannelName: string;
+  mapAppId: string;
 } = {
   storeDomain: process.env.SHOPIFY_STORE_DOMAIN,
   apiVersion: process.env.SHOPIFY_API_VERSION || '2024-10',
@@ -37,6 +39,10 @@ export const shopify: {
   apiSecret: process.env.SHOPIFY_API_SECRET,
   accessToken: process.env.SHOPIFY_ACCESS_TOKEN,
   webhookSecret: process.env.SHOPIFY_WEBHOOK_SECRET,
+  mapChannelName: process.env.SHOPIFY_MAP_CHANNEL_NAME || 'thcm-merchandise: TataHitache',
+  // Shopify REST source_name is the app id for this custom channel. Keep it configurable
+  // while retaining the current store's verified value as the safe default.
+  mapAppId: process.env.SHOPIFY_MAP_APP_ID || '426428137473',
 };
 
 export const map: { callbackUrl: string | undefined; apiKey: string | undefined } = {

@@ -339,11 +339,6 @@ export async function findProductIdByHandle(handle: string): Promise<string | nu
   return node ? extractNumericId(node.id) : null;
 }
 
-export async function listInventoryLevels(params: Record<string, unknown> = {}): Promise<unknown[]> {
-  const { data } = await client.get('/inventory_levels.json', { params });
-  return data.inventory_levels;
-}
-
 export async function createDraftOrder(draftOrderPayload: Record<string, unknown>): Promise<{ id: number | string }> {
   const { data } = await client.post('/draft_orders.json', { draft_order: draftOrderPayload });
   return data.draft_order;
@@ -369,16 +364,6 @@ export async function deleteDraftOrder(draftOrderId: number | string): Promise<v
 export async function getOrder(orderId: number | string): Promise<ShopifyOrder> {
   const { data } = await client.get(`/orders/${orderId}.json`);
   return data.order;
-}
-
-// Several orders in ONE request (Shopify allows up to 250 ids); status=any so cancelled and
-// archived orders come back too. Used by the background reconciler.
-export async function listOrdersByIds(orderIds: (number | string)[]): Promise<ShopifyOrder[]> {
-  if (!orderIds.length) return [];
-  const { data } = await client.get('/orders.json', {
-    params: { ids: orderIds.join(','), status: 'any', limit: 250 },
-  });
-  return data.orders;
 }
 
 // Compensating action for the rare race where two concurrent orders both pass their

@@ -1,10 +1,10 @@
 import { sequelize } from '../config/db';
 import { Order, OrderLineItem } from '../models';
 import type { OrderInstance, OrderAttributes, OrderCreationAttributes } from '../models/Order';
-import type { OrderLineItemInstance } from '../models/OrderLineItem';
 import { UniqueConstraintError } from 'sequelize';
 import { shopifyOrderStatusLabel, shopifyDeliveryStatus, shopifyTracking } from '../utils/orderStatus';
 import type { ShopifyFulfillment, ShopifyOrder } from '../types/shopify';
+import { shopify } from '../config/env';
 
 type OrderFields = Partial<
   Pick<
@@ -83,15 +83,29 @@ export function employeeFieldsFromShopifyOrder(shopifyOrder: ShopifyOrder): Shop
   };
 }
 
-// Current MAP orders carry the MAP tag and the channel note attribute. Requiring one of those
-// markers plus a valid employeeEmail prevents unrelated Shopify orders from being assigned to a
-// MAP employee during historical recovery.
-export function isMapShopifyOrder(shopifyOrder: ShopifyOrder): boolean {
-  const hasMapTag = String(shopifyOrder.tags || '')
+function hasMapTag(shopifyOrder: ShopifyOrder): boolean {
+  return String(shopifyOrder.tags || '')
     .split(',')
     .some((tag) => tag.trim().toLowerCase() === 'map');
-  const hasMapChannel = noteAttribute(shopifyOrder, 'channel')?.toLowerCase() === 'map';
-  return hasMapTag || hasMapChannel || Boolean(noteAttribute(shopifyOrder, 'employeeEmail')) || hasLegacyEmployeeAttributes(shopifyOrder);
+}
+
+// Shopify's REST order payload identifies Online Store as source_name="web". The custom MAP
+// channel currently arrives as source_name/app_id="426428137473"; the configured app id keeps
+// this portable if Shopify assigns a different id in another store. Some Shopify responses can
+// expose the registered channel name directly, so that exact name is accepted too.
+export function classifyShopifyOrderChannel(shopifyOrder: ShopifyOrder): 'STORE' | 'MAP' | null {
+  const sourceName = String(shopifyOrder.source_name || '').trim();
+  const appId = String(shopifyOrder.app_id || '').trim();
+  const mapSource = sourceName === shopify.mapChannelName || sourceName === shopify.mapAppId || appId === shopify.mapAppId;
+  const onlineStoreSource = sourceName.toLowerCase() === 'web' || sourceName.toLowerCase() === 'online store';
+
+  if (mapSource && hasMapTag(shopifyOrder)) return 'MAP';
+  if (onlineStoreSource && !hasMapTag(shopifyOrder)) return 'STORE';
+  return null;
+}
+
+export function isMapShopifyOrder(shopifyOrder: ShopifyOrder): boolean {
+  return classifyShopifyOrderChannel(shopifyOrder) === 'MAP';
 }
 
 function validShopifyDate(value: string | null | undefined): Date | undefined {
@@ -142,9 +156,9 @@ function shippedDeliveredFields(fulfillments: ShopifyFulfillment[] | undefined):
 // the webhooks use): status, payment, fulfilment, delivery, tracking, total, and (added for the
 // export sheet) order number, totals, payment method, note/tags, cancel reason and ship/deliver
 // dates. Every field here is confirmed NOT redacted on a live REST read (unlike
-// services/orderDetails.ts's address/customer fields, which are) - safe to call from the
-// reconciler, admin actions and the fulfillment-webhook mirror, none of which have the raw
-// webhook body. A field the payload does not carry is left out, so a partial payload never
+// services/orderDetails.ts's address/customer fields, which are) - safe to call from
+// admin actions and the fulfillment-webhook mirror, neither of which has the raw webhook
+// body. A field the payload does not carry is left out, so a partial payload never
 // blanks what MAP already has.
 export function orderFieldsFromShopify(shopifyOrder: ShopifyOrder): OrderFields {
   const total = shopifyOrder.current_total_price ?? shopifyOrder.total_price;
@@ -162,6 +176,7 @@ export function orderFieldsFromShopify(shopifyOrder: ShopifyOrder): OrderFields 
     paymentMethod: shopifyOrder.payment_gateway_names?.length ? shopifyOrder.payment_gateway_names.join(', ') : undefined,
     orderNote: shopifyOrder.note ?? undefined,
     tags: shopifyOrder.tags ?? undefined,
+    ...(classifyShopifyOrderChannel(shopifyOrder) ? { channel: classifyShopifyOrderChannel(shopifyOrder) } : {}),
     cancelReason: shopifyOrder.cancel_reason ?? undefined,
     cancelledAt: shopifyOrder.cancelled_at ? new Date(shopifyOrder.cancelled_at) : undefined,
     ...(Array.isArray(shopifyOrder.fulfillments)
@@ -200,8 +215,8 @@ export function lineItemsFromShopify(shopifyOrder: ShopifyOrder): MirroredLine[]
 }
 
 // Mirrors a full Shopify order into MySQL: orders + order_line_items, inside one transaction
-// with a row lock. Idempotent: syncing the same order twice (a fulfillment webhook and the
-// background reconciler, for example) ends in the same state and can never duplicate line items.
+// with a row lock. Idempotent: syncing the same order twice (for example, repeated webhook
+// delivery) ends in the same state and can never duplicate line items.
 // REST-sourced only - see orderFieldsFromShopify's comment on why this never touches PII fields.
 export async function syncLocalOrderFromShopify(shopifyOrder: ShopifyOrder): Promise<number | null> {
   const shopifyOrderId = String(shopifyOrder.id);
@@ -237,7 +252,7 @@ export async function upsertOrderFromWebhook(
   // must be recovered from the Shopify note attributes here as well. Never fall back to the
   // Shopify customer/order email: that is a checkout contact, not the employee owner.
   const employee = employeeFieldsFromShopifyOrder(shopifyOrder);
-  const employeeOrderFields = employee && isMapShopifyOrder(shopifyOrder) ? { ...employee, channel: 'MAP' } : {};
+  const employeeOrderFields = employee && isMapShopifyOrder(shopifyOrder) ? employee : {};
   const fields = { ...orderFieldsFromShopify(shopifyOrder), ...employeeOrderFields, ...extraFields };
   const lineItems = lineItemsFromShopify(shopifyOrder);
 
@@ -282,7 +297,7 @@ function isShopifyOrderIdConflict(err: unknown): boolean {
 }
 
 // Imports only a missing, reliably identified MAP order. Existing rows are intentionally left
-// untouched: webhook/reconcile flows remain responsible for updating them, and a historical
+// untouched: webhook flows remain responsible for updating them, and a historical
 // recovery must never overwrite a local employee association or a locally captured detail field.
 // The unique shopify_order_id constraint plus the duplicate retry path makes concurrent/rerun
 // backfills idempotent.
@@ -343,29 +358,3 @@ export async function importMapOrderIfMissing(shopifyOrder: ShopifyOrder): Promi
   }
 }
 
-const sameValue = (a: unknown, b: unknown): boolean => {
-  if (a == null && b == null) return true;
-  if (a == null || b == null) return false;
-  if (a instanceof Date || b instanceof Date) return new Date(a as Date).getTime() === new Date(b as Date).getTime();
-  return String(a) === String(b);
-};
-
-const lineSignature = (lines: { sku?: string | null; quantity?: number | null }[]): string =>
-  lines
-    .map((li) => `${li.sku || ''}|${li.quantity}`)
-    .sort()
-    .join(',');
-
-// True when MAP's copy of the order (a row loaded with its lineItems) already matches Shopify.
-// The background reconciler uses it so an unchanged order costs no write.
-export function orderMatchesShopify(localOrder: OrderInstance, shopifyOrder: ShopifyOrder): boolean {
-  const fields = orderFieldsFromShopify(shopifyOrder) as Record<string, unknown>;
-  const local = localOrder as unknown as Record<string, unknown>;
-  const moneyFields = new Set(['totalPrice', 'subtotalPrice', 'totalDiscount', 'totalTax', 'shippingCharge']);
-  const fieldsMatch = Object.keys(fields).every((key) => {
-    if (moneyFields.has(key)) return Number(local[key]) === Number(fields[key]);
-    return sameValue(local[key], fields[key]);
-  });
-  if (!fieldsMatch) return false;
-  return lineSignature((localOrder.lineItems || []) as OrderLineItemInstance[]) === lineSignature(lineItemsFromShopify(shopifyOrder));
-}

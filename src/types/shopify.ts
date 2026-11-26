@@ -75,6 +75,10 @@ export interface ShopifyOrder {
   id: number | string;
   // "#1023" - the display order number (REST field `name`).
   name?: string | null;
+  // Shopify REST attribution fields. For Online Store source_name is "web"; for the
+  // verified MAP custom app this store returns its numeric app id.
+  source_name?: string | null;
+  app_id?: number | string | null;
   cancelled_at?: string | null;
   cancel_reason?: string | null;
   closed_at?: string | null;

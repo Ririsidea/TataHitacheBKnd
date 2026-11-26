@@ -12,7 +12,7 @@ import { warnDeprecatedNames } from '../utils/fieldAliases';
 export async function listOrders(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     warnDeprecatedNames(req, req.query, 'query parameter');
-    const parsed = parseOrderListQuery(req.query, { allowSearch: true, allowLegacyEmailAlias: true });
+    const parsed = parseOrderListQuery(req.query, { allowSearch: true, allowLegacyEmailAlias: true, allowChannel: true });
     if (parsed.error !== undefined) {
       res.status(400).json({ success: false, message: parsed.error });
       return;

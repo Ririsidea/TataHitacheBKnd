@@ -119,7 +119,7 @@ async function refreshFromShopify(order: OrderInstance, isDone: (fresh: ShopifyO
       }
     } catch (err) {
       // The change IS made in Shopify, so the request succeeded; only MAP's own copy is behind and the
-      // next Shopify webhook / the reconciler brings it level. Logged and alerted, never a failure.
+      // next Shopify webhook or later sync can bring it level. Logged and alerted, never a failure.
       console.error('[order-status] Shopify updated but local sync failed', order.shopifyOrderId, errorMessage(err));
       void alertServerError({
         key: 'local-sync',

@@ -52,9 +52,13 @@ export interface OrderAttributes {
   shippingCharge: string | number | null;
   paymentMethod: string | null;
   orderNote: string | null;
+  // API-friendly alias for Shopify's order note. Kept as a virtual field so all order
+  // fetches expose `notes` without duplicating data in the orders table.
+  notes: string | null;
   tags: string | null;
   cancelReason: string | null;
   cancelledAt: Date | null;
+  isShipping: boolean;
   shippedAt: Date | null;
   deliveredAt: Date | null;
   employeeConfirmationNotifiedAt: Date | null;
@@ -113,9 +117,16 @@ const Order = sequelize.define<OrderInstance>(
     shippingCharge: { type: DataTypes.DECIMAL(10, 2), field: 'shipping_charge' },
     paymentMethod: { type: DataTypes.STRING(255), field: 'payment_method' },
     orderNote: { type: DataTypes.TEXT, field: 'order_note' },
+    notes: {
+      type: DataTypes.VIRTUAL(DataTypes.TEXT, ['orderNote']),
+      get(this: OrderInstance): string | null {
+        return this.getDataValue('orderNote');
+      },
+    },
     tags: { type: DataTypes.STRING(500) },
     cancelReason: { type: DataTypes.STRING(100), field: 'cancel_reason' },
     cancelledAt: { type: DataTypes.DATE, field: 'cancelled_at' },
+    isShipping: { type: DataTypes.BOOLEAN, field: 'is_shipped', allowNull: false, defaultValue: false },
     shippedAt: { type: DataTypes.DATE, field: 'shipped_at' },
     deliveredAt: { type: DataTypes.DATE, field: 'delivered_at' },
     employeeConfirmationNotifiedAt: { type: DataTypes.DATE, field: 'employee_confirmation_notified_at' },

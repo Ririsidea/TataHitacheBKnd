@@ -201,6 +201,7 @@ export async function ensureOrderDetailColumns(): Promise<void> {
     ['tags', 'VARCHAR(500) NULL'],
     ['cancel_reason', 'VARCHAR(100) NULL'],
     ['cancelled_at', 'DATETIME NULL'],
+    ['is_shipped', 'BOOLEAN NOT NULL DEFAULT FALSE'],
     ['shipped_at', 'DATETIME NULL'],
     ['delivered_at', 'DATETIME NULL'],
     ['employee_confirmation_notified_at', 'DATETIME NULL'],

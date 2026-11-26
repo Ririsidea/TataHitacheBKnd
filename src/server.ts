@@ -6,7 +6,6 @@ import { ensureOrderColumns, ensureUserColumns, ensureOrderDetailColumns, ensure
 import { AdminDailyExport } from './models';
 import scheduleEmployeeDailyExport from './jobs/employeeDailyExportCron';
 import { sanitizedCloudinaryError, verifyCloudinaryConnection } from './services/cloudinaryStorage.service';
-// import scheduleOrderReconcile from './jobs/orderReconcileCron';
 import * as shopifyClient from './services/shopify/client';
 import { errorMessage } from './utils/errors';
 
@@ -58,7 +57,6 @@ async function start(): Promise<void> {
   await AdminDailyExport.sync();
   await ensureAdminDailyExportColumns();
   scheduleEmployeeDailyExport();
-  // scheduleOrderReconcile();
 
   app.listen(port, () => {
     console.log(`Server running in ${nodeEnv} mode on port ${port}`);

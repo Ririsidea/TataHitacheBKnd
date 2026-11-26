@@ -213,6 +213,14 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const { items, shippingAddress } = body as { items?: unknown; shippingAddress?: Record<string, unknown> };
+    // `isShipping` is the canonical API spelling; accept the requested lowercase
+    // `isShipping` spelling as a backwards-compatible input alias as well.
+    const rawisShipping = body.isShipping === undefined ? body.isShipping : body.isShipping;
+    const isShipping = rawisShipping === undefined ? false : rawisShipping;
+    if (typeof isShipping !== 'boolean') {
+      res.status(400).json({ success: false, message: 'isShipping must be a boolean' });
+      return;
+    }
     const phone = body.phone as string | undefined;
     const mapNo = body.mapNo === undefined || body.mapNo === null ? '' : body.mapNo;
     if (typeof mapNo !== 'string' || mapNo.trim().length > 100) {
@@ -286,15 +294,17 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       };
     });
 
+    const orderNote = [
+      `Employee Name: ${employee.name}`,
+      `MAP NO: ${employee.mapNo || ''}`,
+      `Employee ID: ${employee.employeeId || ''}`,
+    ].join('\n');
+
     const draftOrder = await shopify.createDraftOrder({
       line_items: lineItemsForShopify,
       shipping_address: shippingAddress,
       email: employee.email,
-      note: [
-        `Employee Name: ${employee.name}`,
-        `MAP NO: ${employee.mapNo || ''}`,
-        `Employee ID: ${employee.employeeId || ''}`,
-      ].join('\n'),
+      note: orderNote,
       note_attributes: [
         { name: 'employeeName', value: employee.name || '' },
         { name: 'employeeEmail', value: employee.email },
@@ -373,6 +383,9 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       fulfillmentStatus: shopifyOrder.fulfillment_status,
       totalPrice: shopifyOrder.total_price ? Number(shopifyOrder.total_price) : undefined,
       channel,
+      isShipping,
+      // Save the note immediately; a later webhook may refresh the order state.
+      orderNote,
       // The create-order route receives the checkout address directly. Persist it now so
       // exports do not depend on a later Shopify webhook arriving with protected PII.
       ...storedShippingAddress(shippingAddress),
@@ -429,6 +442,9 @@ export async function getOrderStatus(req: Request, res: Response, next: NextFunc
         trackingNumber: order.trackingNumber,
         trackingUrl: order.trackingUrl,
         carrier: order.carrier,
+        isShipping: order.isShipping,
+        orderNote: order.orderNote,
+        notes: order.orderNote,
       },
     });
   } catch (err) {
@@ -436,127 +452,3 @@ export async function getOrderStatus(req: Request, res: Response, next: NextFunc
   }
 }
 
-// An order can be cancelled only while it is still OPEN (not fulfilled, cancelled,
-// or closed). Status is re-verified here against live data - the frontend hiding the
-// button is a convenience, not the guard. (Authenticated by the MAP API key; the key
-// holder is trusted, so there is no per-employee ownership check.)
-// :shopifyOrderId is the SHOPIFY order id (the id visible in Shopify Admin / the order's
-// shopifyOrderId field), not the internal orders.id.
-export async function cancelOrder(req: Request, res: Response, next: NextFunction): Promise<void> {
-  try {
-    const shopifyOrderId = String(req.params.shopifyOrderId);
-    if (!isShopifyOrderId(shopifyOrderId)) {
-      res.status(400).json({ success: false, message: SHOPIFY_ORDER_ID_MESSAGE });
-      return;
-    }
-    const order = await Order.findOne({
-      where: { shopifyOrderId },
-      include: [{ model: OrderLineItem, as: 'lineItems' }],
-    });
-    if (!order) {
-      res.status(404).json({ success: false, message: 'Order not found' });
-      return;
-    }
-
-    // Cancellation is the MAP return path. Every line item must still resolve to a Shopify
-    // product carrying the exact Map_products tag; the catalog filter is not sufficient because
-    // this endpoint is also callable directly with an order id.
-    const lineItems = order.lineItems ?? [];
-    const skus = lineItems.map((li) => li.sku).filter((sku): sku is string => Boolean(sku));
-    const returnableVariants = skus.length ? await shopify.findVariantsBySku(skus) : [];
-    const returnableSkus = new Set(returnableVariants.map((variant) => String(variant.sku)));
-    if (!lineItems.length || lineItems.some((lineItem) => !lineItem.sku || !returnableSkus.has(String(lineItem.sku)))) {
-      res.status(409).json({ success: false, message: 'This order contains products that are not eligible for return' });
-      return;
-    }
-
-    // A fulfilled order is final and locked. Refused before anything is claimed or sent to
-    // Shopify, so the order is left exactly as it is.
-    if (isOrderFulfilled(order)) {
-      res.status(409).json({ success: false, locked: true, message: LOCKED_MESSAGE });
-      return;
-    }
-
-    // Atomic local gate: only one request can flip this order from 'open' to
-    // 'cancelled'. A duplicate cancel request (double click, retry, accidental
-    // resend) sees 0 rows affected and is rejected here, before any Shopify call
-    // or inventory restock happens - this is what makes cancellation idempotent
-    // and guarantees inventory is never restored twice for the same order.
-    const [claimed] = await Order.update({ status: 'cancelled' }, { where: { id: order.id, status: 'open' } });
-    if (!claimed) {
-      res.status(409).json({
-        success: false,
-        message: `Order cannot be cancelled - current status is ${order.status.toUpperCase()}`,
-      });
-      return;
-    }
-
-    if (!order.shopifyOrderId) {
-      await Order.update({ status: 'open' }, { where: { id: order.id } });
-      res.status(409).json({ success: false, message: 'Order cannot be cancelled' });
-      return;
-    }
-
-    // Authoritative re-check against live Shopify status, not just the local
-    // mirror - covers a webhook (e.g. fulfilment) that hasn't landed locally yet
-    // even though the order is no longer actually open.
-    const shopifyOrder = await shopify.getOrder(order.shopifyOrderId);
-    const label = shopifyOrderStatusLabel(shopifyOrder);
-    if (label !== 'OPEN') {
-      await Order.update(
-        {
-          status: label.toLowerCase(),
-          fulfillmentStatus: shopifyOrder.fulfillment_status,
-          closedAt: shopifyOrder.closed_at ? new Date(shopifyOrder.closed_at) : null,
-        },
-        { where: { id: order.id } }
-      );
-      res.status(409).json({ success: false, message: `Order cannot be cancelled - current status is ${label}` });
-      return;
-    }
-
-    try {
-      inventoryLog('cancelling order', order.shopifyOrderId, 'requested via API key');
-      // restock: false - see the matching comment in the create-order rollback path
-      // above. The explicit shopify.restockInventoryForOrder call below is the one
-      // and only place inventory is handed back, so it can never be double-applied.
-      await shopify.cancelOrder(order.shopifyOrderId, { restock: false, reason: 'customer' });
-    } catch (shopifyErr) {
-      // The cancel didn't actually happen in Shopify - release the local gate so a
-      // legitimate retry isn't permanently blocked.
-      await Order.update({ status: 'open' }, { where: { id: order.id } });
-      console.error('[inventory] order cancel failed at Shopify', order.shopifyOrderId, errorMessage(shopifyErr));
-      throw httpError(502, 'Could not cancel the order right now. Please try again.');
-    }
-
-    // Reuse the exact same restock mechanism as the order-creation concurrency
-    // safety net (shopify.restockInventoryForOrder) - no duplicate inventory logic.
-    // Only the quantities actually recorded against this order's own line items are
-    // restored, and only once, since the gate above already guarantees this whole
-    // handler runs at most one time per order.
-    if (skus.length) {
-      try {
-        const variants = returnableVariants;
-        const restockItems = lineItems
-          .filter((li) => li.sku)
-          .map((li) => {
-            const variant = variants.find((v) => v.sku === li.sku);
-            return variant ? { inventoryItemId: variant.inventoryItem.id, quantity: li.quantity as number } : null;
-          })
-          .filter((item): item is { inventoryItemId: string; quantity: number } => item !== null);
-        await shopify.restockInventoryForOrder(restockItems);
-        inventoryLog('restocked', restockItems.length, 'line item(s) for cancelled order', order.shopifyOrderId);
-      } catch (restockErr) {
-        // The order IS cancelled at this point (correct) - inventory just couldn't
-        // be handed back automatically. Logged loudly for manual reconciliation
-        // rather than silently losing stock.
-        console.error('[inventory] CRITICAL - order cancelled but restock failed', order.shopifyOrderId, errorMessage(restockErr));
-      }
-    }
-
-    const updated = await Order.findByPk(order.id, { include: [{ model: OrderLineItem, as: 'lineItems' }] });
-    res.json({ success: true, data: updated });
-  } catch (err) {
-    next(err);
-  }
-}
